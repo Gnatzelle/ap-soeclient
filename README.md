@@ -57,7 +57,17 @@ This is not supported (yet). Contributions are welcome.
 
 ### Cross-builds for Windows on Linux
 
-This is not in the new Makefile yet. See [./scripts/](./scripts) for the old scripts.
+Install make, 7z, the mingw-w64 g++ (`x86_64-w64-mingw32-g++`), and openssl plus zlib
+built for mingw-w64, then run
+```sh
+make cross  # create win64 builds of all clients (one binary per game)
+```
+```sh
+make soe-cross  # build just the SoE client for Windows
+```
+zlib and openssl for mingw-w64 need to be installed into the cross compiler's sysroot.
+If they are in another prefix, pass it with `CROSS_DEPS`, e.g. `make cross CROSS_DEPS=/opt/mingw64`.
+Another cross compiler can be selected with `CROSS_CXX`.
 
 ## Local storage
 
@@ -73,7 +83,6 @@ This is not in the new Makefile yet. See [./scripts/](./scripts) for the old scr
 
 ### Generic
 
-* Cross windows builds in Makefile
 * Pack all clients into a single build (automatically switch)
 
 ### SoE

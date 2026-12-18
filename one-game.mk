@@ -45,11 +45,11 @@ ifeq ($(CONF),DEBUG)
   CFLAGS := $(CFLAGS) -Og -g
   DEFINES := $(DEFINES) -DAPCLIENT_DEBUG -DUSB2SNES_DEBUG
 else
-  CFLAGS := $(CFLAGS) -Os -flto
+  CFLAGS := $(CFLAGS) -O3
   LDFLAGS := $(LDFLAGS) -s
   DEFINES := $(DEFINES) -DAP_NO_SCHEMA -DNDEBUG
   ifeq ($(OS),Windows_NT)
-    # the following optimization (default for -Os) crashes with LTO on Windows
+    # the following optimization crashes with LTO on Windows
     CFLAGS := $(CFLAGS) -fno-declone-ctor-dtor
     LDFLAGS := $(LDFLAGS) -fno-declone-ctor-dtor
   endif
@@ -64,8 +64,9 @@ ifeq ($(OS),Windows_NT)
   DESKTOP_LIBS := -static-libstdc++ -static-libgcc -static $(DESKTOP_LIBS) -lcrypt32 -lws2_32 -lssp -pthread
 endif
 
+# -march=x86-64-v2 (SSE4.2/POPCNT) needs an x86-64 CPU from ~2009 on; wasm builds cannot use it
 # TODO: no -fstack-clash-protection on macos
-DESKTOP_CFLAGS = $(CFLAGS) $(DESKTOP_DEFINES) -fno-omit-frame-pointer -fstack-protector-strong -fstack-clash-protection
+DESKTOP_CFLAGS = $(CFLAGS) $(DESKTOP_DEFINES) -march=x86-64-v2 -mfpmath=sse -pipe -fno-omit-frame-pointer -fstack-protector-strong -fstack-clash-protection
 DESKTOP_LDFLAGS = $(LDFLAGS) $(DESKTOP_LIBS)
 
 NATIVE_CFLAGS = $(DESKTOP_CFLAGS)
@@ -118,7 +119,7 @@ $(NATIVE_EXE): $(SRC) $(HDR) $(NATIVE_CERTS) | $(NATIVE_BUILD_DIR)
 
 $(NATIVE_ZIP): $(NATIVE_EXE) $(NATIVE_BUILD_DIR)
 	cd "$(BUILD_DIR)/native" && 7z -mx=9 a "../../$@" $(NAME)
-	if [ -x `which advzip` ]; then advzip -z -4 "$@"; fi
+	if command -v advzip >/dev/null; then advzip -z -4 "$@"; fi
 
 $(NATIVE_TAR_XZ): $(NATIVE_EXE) $(NATIVE_BUILD_DIR)
 	cd "$(BUILD_DIR)/native" && tar -cJvf "../../$@" $(NAME)
@@ -202,7 +203,7 @@ wasm_files: $(WASM_HTML) wasm_gz_files wasm_br_files $(WASM_CREDITS) $(WASM_HTAC
 
 $(WASM_ZIP): wasm_files | $(BUILD_DIR)
 	cd "$(BUILD_DIR)/wasm" && 7z -mx=9 a "../$(NAME)_wasm.zip" "$(NAME)"
-	if [ -x `which advzip` ]; then advzip -z -4 "$@"; fi
+	if command -v advzip >/dev/null; then advzip -z -4 "$@"; fi
 
 ifeq ($(CONF),DIST)
 wasm: $(WASM_ZIP)
@@ -216,8 +217,40 @@ ALL := $(ALL) wasm
 
 ifneq ($(OS),Windows_NT)
 ALL := $(ALL) cross
-cross:
-	echo "TODO: cross compile for win64"
+
+CROSS_CXX ?= x86_64-w64-mingw32-g++
+# prefix of openssl+zlib for mingw-w64; empty means they are in the compiler's sysroot
+CROSS_DEPS ?=
+CROSS_ARCH = $(word 1,$(subst -, ,$(notdir $(CROSS_CXX))))
+CROSS_LIBS = -static-libstdc++ -static-libgcc -static $(DESKTOP_LIBS) -lcrypt32 -lbcrypt -lws2_32 -lssp -pthread
+# same Windows workaround as for native builds
+CROSS_CFLAGS = $(DESKTOP_CFLAGS) -fno-declone-ctor-dtor $(if $(CROSS_DEPS),-I$(CROSS_DEPS)/include)
+CROSS_LDFLAGS = $(LDFLAGS) $(CROSS_LIBS) -fno-declone-ctor-dtor $(if $(CROSS_DEPS),-L$(CROSS_DEPS)/lib)
+
+CROSS_BUILD_DIR = $(BUILD_DIR)/cross/$(NAME)
+CROSS_EXE = $(CROSS_BUILD_DIR)/$(NAME).exe
+CROSS_CERTS = $(CROSS_BUILD_DIR)/cacert.pem
+CROSS_ZIP = $(BUILD_DIR)/$(NAME)_win-$(CROSS_ARCH).zip
+
+$(CROSS_BUILD_DIR): $(EXTRA_FILES)
+	mkdir -p $@
+	cp -a $^ $@
+
+$(CROSS_CERTS): cacert.pem | $(CROSS_BUILD_DIR)
+	cp -a $< $@
+
+$(CROSS_EXE): $(SRC) $(HDR) $(CROSS_CERTS) | $(CROSS_BUILD_DIR)
+	$(CROSS_CXX) -o "$@" $(SRC) $(CROSS_CFLAGS) $(CROSS_LDFLAGS)
+
+$(CROSS_ZIP): $(CROSS_EXE) $(CROSS_BUILD_DIR)
+	cd "$(BUILD_DIR)/cross" && 7z -mx=9 a "../../$@" $(NAME)
+	if command -v advzip >/dev/null; then advzip -z -4 "$@"; fi
+
+ifeq ($(CONF),DIST)
+cross: $(CROSS_ZIP)
+else
+cross: $(CROSS_EXE) $(CROSS_BUILD_DIR)
+endif
 endif
 
 # Standard targets
@@ -230,6 +263,13 @@ clean:
 	-$(foreach extra_file,$(EXTRA_FILES),rm -f "$(NATIVE_BUILD_DIR)/$(extra_file)" ;)
 	-rmdir "$(NATIVE_BUILD_DIR)"
 	-rmdir "$(BUILD_DIR)/native"
+ifneq ($(OS),Windows_NT)
+	-rm -f "$(CROSS_EXE)" "$(CROSS_CERTS)"
+	-$(foreach extra_file,$(EXTRA_FILES),rm -f "$(CROSS_BUILD_DIR)/$(extra_file)" ;)
+	-rmdir "$(CROSS_BUILD_DIR)"
+	-rmdir "$(BUILD_DIR)/cross"
+	-rm -f "$(CROSS_ZIP)"
+endif
 	-rm -rf --one-file-system "$(WASM_BUILD_DIR)"
 	-rm -f "$(WASM_ZIP)"
 	-rmdir "$(BUILD_DIR)/wasm"
